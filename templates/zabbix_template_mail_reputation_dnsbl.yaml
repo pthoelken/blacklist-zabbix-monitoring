@@ -1,0 +1,275 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: d1088746fd6a4a89b2371784eba1e4a9
+      name: Templates/Email
+  templates:
+    - uuid: a695073b534f48c08096755158d1cabb
+      template: 'Template Mail Reputation by DNSBL'
+      name: 'Template Mail Reputation by DNSBL'
+      description: |
+        Discovers and monitors multiple public mail-server IP addresses and
+        sender domains through the Zabbix Agent and configured DNSBL zones.
+
+        Requirements on the monitored host:
+          - Python 3.8 or newer
+          - dig (Debian/Ubuntu: dnsutils; RHEL-compatible: bind-utils)
+          - zabbix_blacklist_checker.py and its UserParameter configuration
+          - Zabbix Agent timeout of at least 10 seconds
+
+        Monitored targets are stored in /etc/zabbix/blacklist-checker.json and
+        can be configured interactively by install.sh.
+      groups:
+        - name: Templates/Email
+      discovery_rules:
+        - uuid: 62d00516ef2141dcac1585a807117e56
+          name: 'DNSBL target discovery'
+          type: ZABBIX_PASSIVE
+          key: blacklist.discovery
+          delay: '{$BLACKLIST.DISCOVERY.INTERVAL}'
+          lifetime: '{$BLACKLIST.LLD.LIFETIME}'
+          description: 'Discovers every IP address and sender domain configured on the monitored host.'
+          item_prototypes:
+            - uuid: b5bb1528e26d4a2cb97e867f9820fe59
+              name: 'DNSBL [{#BLACKLIST_TARGET}]: Complete result (JSON)'
+              type: ZABBIX_PASSIVE
+              key: 'blacklist.check["{#BLACKLIST_TARGET}","{#BLACKLIST_TYPE}"]'
+              delay: '{$BLACKLIST.INTERVAL}'
+              history: 7d
+              trends: '0'
+              value_type: TEXT
+              description: 'The only active DNSBL query for this target. All dependent items are extracted from this JSON without additional DNS requests.'
+              tags:
+                - tag: component
+                  value: reputation
+                - tag: target
+                  value: '{#BLACKLIST_TARGET}'
+              trigger_prototypes:
+                - uuid: 38158670392746879d24113d0d6b0da5
+                  expression: 'nodata(/Template Mail Reputation by DNSBL/blacklist.check["{#BLACKLIST_TARGET}","{#BLACKLIST_TYPE}"],{$BLACKLIST.NODATA})=1'
+                  name: 'DNSBL [{#BLACKLIST_TARGET}]: No current check data'
+                  priority: WARNING
+                  description: 'The Zabbix Agent has not delivered DNSBL data within {$BLACKLIST.NODATA}. Check the agent, UserParameter, timeout, configuration, network, and DNS resolver.'
+                  tags:
+                    - tag: scope
+                      value: availability
+            - uuid: 5e21ab992aea4b63ad26535644686446
+              name: 'DNSBL [{#BLACKLIST_TARGET}]: Status'
+              type: DEPENDENT
+              key: 'blacklist.status["{#BLACKLIST_TARGET}"]'
+              delay: '0'
+              history: 30d
+              trends: '0'
+              value_type: CHAR
+              description: 'ok = complete, partial = at least one list failed, error = no reliable result is available.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.status
+              master_item:
+                key: 'blacklist.check["{#BLACKLIST_TARGET}","{#BLACKLIST_TYPE}"]'
+              tags:
+                - tag: component
+                  value: reputation
+                - tag: target
+                  value: '{#BLACKLIST_TARGET}'
+            - uuid: d88342ef328b4059a56955068c72d957
+              name: 'DNSBL [{#BLACKLIST_TARGET}]: Listing count'
+              type: DEPENDENT
+              key: 'blacklist.listed_count["{#BLACKLIST_TARGET}"]'
+              delay: '0'
+              history: 90d
+              description: 'Number of DNSBL zones returning a documented positive listing response.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.listed_count
+              master_item:
+                key: 'blacklist.check["{#BLACKLIST_TARGET}","{#BLACKLIST_TYPE}"]'
+              tags:
+                - tag: component
+                  value: reputation
+                - tag: target
+                  value: '{#BLACKLIST_TARGET}'
+              trigger_prototypes:
+                - uuid: 3f5f7330aa4b449a9387d98b7bb32841
+                  expression: 'last(/Template Mail Reputation by DNSBL/blacklist.listed_count["{#BLACKLIST_TARGET}"])>0'
+                  recovery_mode: RECOVERY_EXPRESSION
+                  recovery_expression: 'last(/Template Mail Reputation by DNSBL/blacklist.listed_count["{#BLACKLIST_TARGET}"])=0 and last(/Template Mail Reputation by DNSBL/blacklist.error_count["{#BLACKLIST_TARGET}"])=0'
+                  name: 'Mail reputation: {#BLACKLIST_TARGET} is listed on at least one DNSBL'
+                  event_name: 'Mail reputation: {#BLACKLIST_TARGET} is listed on {ITEM.LASTVALUE1} DNSBL(s)'
+                  priority: HIGH
+                  description: |
+                    The target returned a documented positive DNSBL response.
+                    See the "Listed zones" item for the affected providers.
+                    Before requesting delisting, inspect mail logs, queues,
+                    compromised accounts, relaying, and outbound spam. This event
+                    only closes after a complete check without a listing.
+                  tags:
+                    - tag: scope
+                      value: security
+                    - tag: service
+                      value: email
+                    - tag: target
+                      value: '{#BLACKLIST_TARGET}'
+            - uuid: e05ebf1278d64f5b8e28706f1ed2b704
+              name: 'DNSBL [{#BLACKLIST_TARGET}]: Listed zones'
+              type: DEPENDENT
+              key: 'blacklist.listed_zones["{#BLACKLIST_TARGET}"]'
+              delay: '0'
+              history: 90d
+              trends: '0'
+              value_type: TEXT
+              description: 'Comma-separated DNSBL names; "-" means no listing.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.listed_zones
+              master_item:
+                key: 'blacklist.check["{#BLACKLIST_TARGET}","{#BLACKLIST_TYPE}"]'
+              tags:
+                - tag: component
+                  value: reputation
+                - tag: target
+                  value: '{#BLACKLIST_TARGET}'
+            - uuid: 969c33bf1be7467bb601fb8b628cb810
+              name: 'DNSBL [{#BLACKLIST_TARGET}]: Query error count'
+              type: DEPENDENT
+              key: 'blacklist.error_count["{#BLACKLIST_TARGET}"]'
+              delay: '0'
+              history: 90d
+              description: 'Number of DNSBL queries that could not be evaluated reliably. An error never means "not listed".'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.error_count
+              master_item:
+                key: 'blacklist.check["{#BLACKLIST_TARGET}","{#BLACKLIST_TYPE}"]'
+              tags:
+                - tag: component
+                  value: reputation
+                - tag: target
+                  value: '{#BLACKLIST_TARGET}'
+              trigger_prototypes:
+                - uuid: 559b3effd13c40218eff9442358de181
+                  expression: 'last(/Template Mail Reputation by DNSBL/blacklist.error_count["{#BLACKLIST_TARGET}"])>0'
+                  name: 'DNSBL [{#BLACKLIST_TARGET}]: Check is incomplete'
+                  event_name: 'DNSBL [{#BLACKLIST_TARGET}]: {ITEM.LASTVALUE1} query error(s)'
+                  priority: WARNING
+                  description: 'At least one DNSBL could not be evaluated reliably. See the error details item. Common causes include an unsuitable public resolver, a rate limit, timeout, or an invalid zone.'
+                  tags:
+                    - tag: scope
+                      value: availability
+                    - tag: target
+                      value: '{#BLACKLIST_TARGET}'
+            - uuid: 52de227514df46ccbf319068314fc2b7
+              name: 'DNSBL [{#BLACKLIST_TARGET}]: Error details'
+              type: DEPENDENT
+              key: 'blacklist.errors["{#BLACKLIST_TARGET}"]'
+              delay: '0'
+              history: 30d
+              trends: '0'
+              value_type: TEXT
+              description: 'Per-zone error details; "-" means a complete check.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.errors
+              master_item:
+                key: 'blacklist.check["{#BLACKLIST_TARGET}","{#BLACKLIST_TYPE}"]'
+              tags:
+                - tag: component
+                  value: reputation
+                - tag: target
+                  value: '{#BLACKLIST_TARGET}'
+            - uuid: 4aa18b9921754774af509980649ceab3
+              name: 'DNSBL [{#BLACKLIST_TARGET}]: Checked zone count'
+              type: DEPENDENT
+              key: 'blacklist.checked_count["{#BLACKLIST_TARGET}"]'
+              delay: '0'
+              history: 30d
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.checked_count
+              master_item:
+                key: 'blacklist.check["{#BLACKLIST_TARGET}","{#BLACKLIST_TYPE}"]'
+              tags:
+                - tag: component
+                  value: reputation
+                - tag: target
+                  value: '{#BLACKLIST_TARGET}'
+            - uuid: 56806918b3984116adb9fba6227fc67f
+              name: 'DNSBL [{#BLACKLIST_TARGET}]: Normalized target'
+              type: DEPENDENT
+              key: 'blacklist.target["{#BLACKLIST_TARGET}"]'
+              delay: '0'
+              history: 30d
+              trends: '0'
+              value_type: CHAR
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.target
+              master_item:
+                key: 'blacklist.check["{#BLACKLIST_TARGET}","{#BLACKLIST_TYPE}"]'
+              tags:
+                - tag: component
+                  value: reputation
+                - tag: target
+                  value: '{#BLACKLIST_TARGET}'
+            - uuid: e86eabbb506b452ca8202687c68c03d1
+              name: 'DNSBL [{#BLACKLIST_TARGET}]: Check timestamp'
+              type: DEPENDENT
+              key: 'blacklist.checked_at["{#BLACKLIST_TARGET}"]'
+              delay: '0'
+              history: 30d
+              units: unixtime
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.checked_at
+              master_item:
+                key: 'blacklist.check["{#BLACKLIST_TARGET}","{#BLACKLIST_TYPE}"]'
+              tags:
+                - tag: component
+                  value: reputation
+                - tag: target
+                  value: '{#BLACKLIST_TARGET}'
+            - uuid: 62a1a20740994a9a8e8e7956c6ddb1fc
+              name: 'DNSBL [{#BLACKLIST_TARGET}]: Check duration'
+              type: DEPENDENT
+              key: 'blacklist.duration_ms["{#BLACKLIST_TARGET}"]'
+              delay: '0'
+              history: 30d
+              trends: 90d
+              units: ms
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.duration_ms
+              master_item:
+                key: 'blacklist.check["{#BLACKLIST_TARGET}","{#BLACKLIST_TYPE}"]'
+              tags:
+                - tag: component
+                  value: reputation
+                - tag: target
+                  value: '{#BLACKLIST_TARGET}'
+      tags:
+        - tag: class
+          value: application
+        - tag: target
+          value: email
+      macros:
+        - macro: '{$BLACKLIST.DISCOVERY.INTERVAL}'
+          value: 15m
+          description: 'How often the agent configuration is checked for added or removed targets.'
+        - macro: '{$BLACKLIST.INTERVAL}'
+          value: 15m
+          description: 'DNSBL check interval. Observe provider limits and terms of use.'
+        - macro: '{$BLACKLIST.LLD.LIFETIME}'
+          value: 7d
+          description: 'How long items remain after a target is removed from the agent configuration.'
+        - macro: '{$BLACKLIST.NODATA}'
+          value: 45m
+          description: 'Time without new check data before an availability problem is created.'

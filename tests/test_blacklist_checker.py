@@ -1,0 +1,262 @@
+import ipaddress
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts import zabbix_blacklist_checker as checker
+
+
+def default_zone(zone_id: str):
+    return next(item for item in checker.DEFAULT_CONFIG["zones"] if item["id"] == zone_id)
+
+
+def runtime_config(*zones: checker.Zone) -> checker.RuntimeConfig:
+    return checker.RuntimeConfig(
+        resolver="",
+        timeout_seconds=3,
+        tries=1,
+        zones=zones,
+        targets=(),
+    )
+
+
+def zone(
+    *,
+    target_types=("ipv4",),
+    listed_cidrs=("127.0.0.0/24",),
+    error_cidrs=("127.255.255.0/24",),
+) -> checker.Zone:
+    return checker.Zone(
+        name="Test DNSBL",
+        zone="dnsbl.example",
+        target_types=target_types,
+        listed_networks=tuple(ipaddress.ip_network(value) for value in listed_cidrs),
+        error_networks=tuple(ipaddress.ip_network(value) for value in error_cidrs),
+        error_addresses=(),
+        lookup_url="https://dnsbl.example/check/{target}",
+    )
+
+
+def dig_result(status: str, answers=(), returncode=0, stderr="") -> subprocess.CompletedProcess:
+    answer_lines = "\n".join(
+        f"query.dnsbl.example. 60 IN A {answer}" for answer in answers
+    )
+    stdout = (
+        f";; ->>HEADER<<- opcode: QUERY, status: {status}, id: 1\n"
+        f"{answer_lines}\n"
+    )
+    return subprocess.CompletedProcess([], returncode, stdout=stdout, stderr=stderr)
+
+
+class NormalizeTargetTests(unittest.TestCase):
+    def test_normalizes_ipv4(self):
+        self.assertEqual(checker.normalize_target("192.0.2.42", "auto"), ("192.0.2.42", "ipv4"))
+
+    def test_normalizes_ipv6_and_builds_nibble_query(self):
+        target, target_type = checker.normalize_target("2001:db8::1", "auto")
+        query = checker.build_query_name(target, target_type, "zen.example")
+        self.assertTrue(query.startswith("1.0.0.0.0.0.0.0."))
+        self.assertTrue(query.endswith(".8.b.d.0.1.0.0.2.zen.example"))
+
+    def test_extracts_and_idna_encodes_sender_domain(self):
+        self.assertEqual(
+            checker.normalize_target("User@BÜCHER.example", "domain"),
+            ("xn--bcher-kva.example", "domain"),
+        )
+
+    def test_rejects_url_instead_of_domain(self):
+        with self.assertRaises(checker.TargetError):
+            checker.normalize_target("https://example.com", "domain")
+
+
+class QueryZoneTests(unittest.TestCase):
+    def setUp(self):
+        self.zone = zone()
+        self.config = runtime_config(self.zone)
+
+    @patch.object(checker.subprocess, "run")
+    def test_nxdomain_is_clean(self, run_mock):
+        run_mock.return_value = dig_result("NXDOMAIN")
+        result = checker.query_zone("192.0.2.42", "ipv4", self.zone, self.config)
+        self.assertEqual(result["status"], "clean")
+
+    @patch.object(checker.subprocess, "run")
+    def test_expected_response_is_listed(self, run_mock):
+        run_mock.return_value = dig_result("NOERROR", ["127.0.0.2"])
+        result = checker.query_zone("192.0.2.42", "ipv4", self.zone, self.config)
+        self.assertEqual(result["status"], "listed")
+        self.assertEqual(result["responses"], ["127.0.0.2"])
+
+    @patch.object(checker.subprocess, "run")
+    def test_spamhaus_error_range_is_not_a_listing(self, run_mock):
+        run_mock.return_value = dig_result("NOERROR", ["127.255.255.254"])
+        result = checker.query_zone("192.0.2.42", "ipv4", self.zone, self.config)
+        self.assertEqual(result["status"], "error")
+        self.assertIn("access", result["error"])
+
+    @patch.object(checker.subprocess, "run")
+    def test_unexpected_answer_is_error(self, run_mock):
+        run_mock.return_value = dig_result("NOERROR", ["203.0.113.8"])
+        result = checker.query_zone("192.0.2.42", "ipv4", self.zone, self.config)
+        self.assertEqual(result["status"], "error")
+
+    @patch.object(checker.subprocess, "run")
+    def test_explicit_nonlisted_response_is_clean(self, run_mock):
+        run_mock.return_value = dig_result("NOERROR", ["127.0.0.1"])
+        hostkarma = checker.Zone(
+            name="Mixed reputation list",
+            zone="mixed.example",
+            target_types=("ipv4",),
+            listed_networks=(ipaddress.ip_network("127.0.0.2/32"),),
+            error_networks=(),
+            error_addresses=(),
+            lookup_url="",
+            nonlisted_networks=(ipaddress.ip_network("127.0.0.1/32"),),
+        )
+        result = checker.query_zone(
+            "192.0.2.42", "ipv4", hostkarma, runtime_config(hostkarma)
+        )
+        self.assertEqual(result["status"], "clean")
+
+    @patch.object(checker.subprocess, "run")
+    def test_zone_can_treat_noerror_without_a_record_as_clean(self, run_mock):
+        run_mock.return_value = dig_result("NOERROR")
+        nodata_zone = checker.Zone(
+            name="NODATA list",
+            zone="nodata.example",
+            target_types=("domain",),
+            listed_networks=(ipaddress.ip_network("127.0.0.2/32"),),
+            error_networks=(),
+            error_addresses=(),
+            lookup_url="",
+            nodata_is_clean=True,
+        )
+        result = checker.query_zone(
+            "example.org", "domain", nodata_zone, runtime_config(nodata_zone)
+        )
+        self.assertEqual(result["status"], "clean")
+
+    @patch.object(checker.subprocess, "run", side_effect=subprocess.TimeoutExpired("dig", 3))
+    def test_timeout_is_error(self, _run_mock):
+        result = checker.query_zone("192.0.2.42", "ipv4", self.zone, self.config)
+        self.assertEqual(result["status"], "error")
+
+
+class AggregateTests(unittest.TestCase):
+    @patch.object(checker, "query_zone")
+    def test_listing_survives_partial_dns_failure(self, query_mock):
+        first = zone()
+        second = checker.Zone(
+            name="Second",
+            zone="second.example",
+            target_types=("ipv4",),
+            listed_networks=(ipaddress.ip_network("127.0.0.2/32"),),
+            error_networks=(),
+            error_addresses=(),
+            lookup_url="",
+        )
+        query_mock.side_effect = [
+            {"name": first.name, "status": "listed", "error": ""},
+            {"name": second.name, "status": "error", "error": "timeout"},
+        ]
+        result = checker.check_target("192.0.2.42", "ip", runtime_config(first, second))
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["listed"], 1)
+        self.assertEqual(result["listed_count"], 1)
+        self.assertEqual(result["error_count"], 1)
+
+
+class ConfigurationTests(unittest.TestCase):
+    def test_disabled_zone_is_ignored(self):
+        raw = {
+            "zones": [
+                {**default_zone("spamhaus-zen"), "enabled": False},
+                default_zone("spamhaus-dbl"),
+            ]
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            config = checker.load_config(path)
+        self.assertEqual([item.name for item in config.zones], ["Spamhaus DBL"])
+
+    def test_targets_are_normalized_deduplicated_and_discovered(self):
+        raw = {
+            "targets": [
+                {"target": "192.0.2.42", "type": "auto"},
+                {"target": "192.0.2.42", "type": "ip"},
+                {"target": "BÜCHER.example", "type": "domain"},
+            ],
+            "zones": [default_zone("spamhaus-zen"), default_zone("spamhaus-dbl")],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            config = checker.load_config(path)
+
+        self.assertEqual(len(config.targets), 2)
+        self.assertEqual(
+            checker.discover_targets(config),
+            {
+                "data": [
+                    {"{#BLACKLIST_TARGET}": "192.0.2.42", "{#BLACKLIST_TYPE}": "ip"},
+                    {"{#BLACKLIST_TARGET}": "xn--bcher-kva.example", "{#BLACKLIST_TYPE}": "domain"},
+                ]
+            },
+        )
+
+    def test_rejects_invalid_response_network(self):
+        raw = {
+            "zones": [
+                {
+                    "name": "Invalid",
+                    "zone": "dnsbl.example",
+                    "target_types": ["ipv4"],
+                    "listed_cidrs": ["not-a-network"],
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            with self.assertRaises(checker.ConfigurationError):
+                checker.load_config(path)
+
+    def test_repository_provider_catalog_matches_safe_defaults(self):
+        config_path = Path(__file__).parents[1] / "config" / "blacklist-checker.json"
+        raw = json.loads(config_path.read_text(encoding="utf-8"))
+        zone_ids = [item["id"] for item in raw["zones"]]
+        enabled_ids = {
+            item["id"] for item in raw["zones"] if item.get("enabled", True)
+        }
+        default_ids = {item["id"] for item in checker.DEFAULT_CONFIG["zones"]}
+
+        self.assertEqual(len(zone_ids), len(set(zone_ids)))
+        self.assertEqual(enabled_ids, default_ids)
+        self.assertNotIn("dnsbl.sorbs.net", {item["zone"] for item in raw["zones"]})
+        self.assertLessEqual(len(raw["zones"]), checker.MAX_ZONES)
+
+    def test_enabled_api_key_placeholder_is_rejected(self):
+        raw = {
+            "zones": [
+                {
+                    "name": "Credentialed DNSBL",
+                    "zone": "replace-with-api-key.dnsbl.example",
+                    "target_types": ["ipv4"],
+                    "listed_cidrs": ["127.0.0.2/32"],
+                    "enabled": True,
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            with self.assertRaises(checker.ConfigurationError):
+                checker.load_config(path)
+
+
+if __name__ == "__main__":
+    unittest.main()
