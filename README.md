@@ -307,6 +307,47 @@ Set `resolver` in `/etc/zabbix/blacklist-checker.json`:
 Keep the existing `targets`, `timeout_seconds`, `tries`, and `zones` fields in
 the actual file.
 
+An individual provider can override the global resolver. This is useful when a
+local resolver returns `SERVFAIL` for one zone but must still be used for
+Spamhaus. For example, add this field only to the `fabel-spamsources` object:
+
+```json
+{
+  "id": "fabel-spamsources",
+  "resolver": "1.1.1.1"
+}
+```
+
+The remaining fields of that provider object must stay in place. A zone-level
+resolver always takes precedence over the top-level `resolver`.
+
+### Troubleshoot Spamhaus and SERVFAIL responses
+
+Test the exact resolver path used by the agent:
+
+```bash
+dig +short 2.0.0.127.zen.spamhaus.org A
+dig 2.0.0.127.spamsources.fabel.dk A +noall +comments +answer
+```
+
+`127.255.255.254` from Spamhaus means the request was sent through a public,
+open, or otherwise unattributable resolver. Do not point Spamhaus at Cloudflare,
+Google, or Quad9 to work around it. Use a local full-recursive resolver with
+attributable forward and reverse DNS, or configure Spamhaus DQS according to its
+current documentation.
+
+`SERVFAIL` for Fabel is a DNS resolution failure, not a listing. Compare the
+system resolver with another resolver:
+
+```bash
+dig 2.0.0.127.spamsources.fabel.dk A +noall +comments +answer
+dig @1.1.1.1 2.0.0.127.spamsources.fabel.dk A +noall +comments +answer
+```
+
+If only the system resolver fails, fix its DNSSEC/forwarding path or configure
+the zone-level override above. If every resolver fails, leave the warning active
+and check the provider status instead of treating the target as clean.
+
 ### Enable Barracuda BRBL
 
 1. Register the resolver IP according to the current Barracuda Central rules.

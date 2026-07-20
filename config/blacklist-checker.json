@@ -11,6 +11,11 @@
       "target_types": ["ipv4", "ipv6"],
       "listed_cidrs": ["127.0.0.0/24"],
       "error_cidrs": ["127.255.255.0/24"],
+      "error_messages": {
+        "127.255.255.252": "Spamhaus rejected query: invalid DNSBL name (127.255.255.252)",
+        "127.255.255.254": "Spamhaus rejected query via public/open resolver (127.255.255.254)",
+        "127.255.255.255": "Spamhaus rejected query due to excessive query volume (127.255.255.255)"
+      },
       "lookup_url": "https://check.spamhaus.org/query/ip/{target}",
       "enabled": true
     },
@@ -416,6 +421,12 @@
       "listed_cidrs": ["127.0.1.0/24"],
       "error_cidrs": ["127.255.255.0/24"],
       "error_addresses": ["127.0.1.255"],
+      "error_messages": {
+        "127.0.1.255": "Spamhaus DBL cannot be queried with an IP address (127.0.1.255)",
+        "127.255.255.252": "Spamhaus rejected query: invalid DNSBL name (127.255.255.252)",
+        "127.255.255.254": "Spamhaus rejected query via public/open resolver (127.255.255.254)",
+        "127.255.255.255": "Spamhaus rejected query due to excessive query volume (127.255.255.255)"
+      },
       "lookup_url": "https://check.spamhaus.org/query/domain/{target}",
       "enabled": true
     }

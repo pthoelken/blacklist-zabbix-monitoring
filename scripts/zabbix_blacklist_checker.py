@@ -50,6 +50,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
             "target_types": ["ipv4", "ipv6"],
             "listed_cidrs": ["127.0.0.0/24"],
             "error_cidrs": ["127.255.255.0/24"],
+            "error_messages": {
+                "127.255.255.252": "Spamhaus rejected query: invalid DNSBL name (127.255.255.252)",
+                "127.255.255.254": "Spamhaus rejected query via public/open resolver (127.255.255.254)",
+                "127.255.255.255": "Spamhaus rejected query due to excessive query volume (127.255.255.255)",
+            },
             "lookup_url": "https://check.spamhaus.org/query/ip/{target}",
             "enabled": True,
         },
@@ -236,6 +241,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
             "listed_cidrs": ["127.0.1.0/24"],
             "error_cidrs": ["127.255.255.0/24"],
             "error_addresses": ["127.0.1.255"],
+            "error_messages": {
+                "127.0.1.255": "Spamhaus DBL cannot be queried with an IP address (127.0.1.255)",
+                "127.255.255.252": "Spamhaus rejected query: invalid DNSBL name (127.255.255.252)",
+                "127.255.255.254": "Spamhaus rejected query via public/open resolver (127.255.255.254)",
+                "127.255.255.255": "Spamhaus rejected query due to excessive query volume (127.255.255.255)",
+            },
             "lookup_url": "https://check.spamhaus.org/query/domain/{target}",
             "enabled": True,
         },
@@ -262,6 +273,8 @@ class Zone:
     lookup_url: str
     nonlisted_networks: Tuple[ipaddress.IPv4Network, ...] = ()
     nodata_is_clean: bool = False
+    resolver: str = ""
+    error_messages: Tuple[Tuple[ipaddress.IPv4Address, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -287,6 +300,20 @@ def _require_int(value: Any, name: str, minimum: int, maximum: int) -> int:
             f"{name} must be between {minimum} and {maximum}"
         )
     return value
+
+
+def _parse_resolver(value: Any, name: str) -> str:
+    if not isinstance(value, str):
+        raise ConfigurationError(f"{name} must be a string")
+    resolver = value.strip()
+    if resolver and not DNS_ZONE_RE.fullmatch(resolver):
+        try:
+            ipaddress.ip_address(resolver)
+        except ValueError as exc:
+            raise ConfigurationError(
+                f"{name} is not a valid IP address or hostname"
+            ) from exc
+    return resolver
 
 
 def _parse_ipv4_networks(values: Any, name: str) -> Tuple[ipaddress.IPv4Network, ...]:
@@ -367,6 +394,26 @@ def _parse_zone(raw: Any, index: int) -> Optional[Zone]:
     nodata_is_clean = raw.get("nodata_is_clean", False)
     if not isinstance(nodata_is_clean, bool):
         raise ConfigurationError(f"zones[{index}].nodata_is_clean must be a boolean")
+    resolver = _parse_resolver(raw.get("resolver", ""), f"zones[{index}].resolver")
+
+    raw_error_messages = raw.get("error_messages", {})
+    if not isinstance(raw_error_messages, dict):
+        raise ConfigurationError(f"zones[{index}].error_messages must be an object")
+    error_messages: List[Tuple[ipaddress.IPv4Address, str]] = []
+    for raw_address, message in raw_error_messages.items():
+        try:
+            address = ipaddress.ip_address(raw_address)
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(
+                f"Invalid address in zones[{index}].error_messages: {raw_address}"
+            ) from exc
+        if not isinstance(address, ipaddress.IPv4Address):
+            raise ConfigurationError("DNSBL response codes must be IPv4 addresses")
+        if not isinstance(message, str) or not message.strip():
+            raise ConfigurationError(
+                f"zones[{index}].error_messages values must be non-empty strings"
+            )
+        error_messages.append((address, message.strip()))
 
     return Zone(
         name=name.strip(),
@@ -378,6 +425,8 @@ def _parse_zone(raw: Any, index: int) -> Optional[Zone]:
         lookup_url=lookup_url,
         nonlisted_networks=nonlisted_networks,
         nodata_is_clean=nodata_is_clean,
+        resolver=resolver,
+        error_messages=tuple(error_messages),
     )
 
 
@@ -395,15 +444,7 @@ def load_config(path: Optional[Path]) -> RuntimeConfig:
     if not isinstance(raw, dict):
         raise ConfigurationError("The configuration must be a JSON object")
 
-    resolver = raw.get("resolver", "")
-    if not isinstance(resolver, str):
-        raise ConfigurationError("resolver must be a string")
-    resolver = resolver.strip()
-    if resolver and not DNS_ZONE_RE.fullmatch(resolver):
-        try:
-            ipaddress.ip_address(resolver)
-        except ValueError as exc:
-            raise ConfigurationError("resolver is not a valid IP address or hostname") from exc
+    resolver = _parse_resolver(raw.get("resolver", ""), "resolver")
 
     timeout_seconds = _require_int(
         raw.get("timeout_seconds", DEFAULT_TIMEOUT_SECONDS),
@@ -513,10 +554,11 @@ def build_query_name(target: str, target_type: str, zone: str) -> str:
     return f"{prefix}.{zone}"
 
 
-def _dig_command(query_name: str, config: RuntimeConfig) -> List[str]:
+def _dig_command(query_name: str, config: RuntimeConfig, zone: Zone) -> List[str]:
     command = ["dig"]
-    if config.resolver:
-        command.append(f"@{config.resolver}")
+    resolver = zone.resolver or config.resolver
+    if resolver:
+        command.append(f"@{resolver}")
     command.extend(
         [
             query_name,
@@ -533,10 +575,11 @@ def _dig_command(query_name: str, config: RuntimeConfig) -> List[str]:
 
 def query_zone(target: str, target_type: str, zone: Zone, config: RuntimeConfig) -> Dict[str, Any]:
     query_name = build_query_name(target, target_type, zone.zone)
+    resolver_name = zone.resolver or config.resolver or "system resolver"
     started = time.monotonic()
     try:
         completed = subprocess.run(
-            _dig_command(query_name, config),
+            _dig_command(query_name, config, zone),
             check=False,
             capture_output=True,
             text=True,
@@ -548,7 +591,7 @@ def query_zone(target: str, target_type: str, zone: Zone, config: RuntimeConfig)
             "zone": zone.zone,
             "status": "error",
             "responses": [],
-            "error": "DNS query timed out",
+            "error": f"DNS query via {resolver_name} timed out",
             "duration_ms": round((time.monotonic() - started) * 1000),
         }
     except OSError as exc:
@@ -597,7 +640,10 @@ def query_zone(target: str, target_type: str, zone: Zone, config: RuntimeConfig)
         return {
             **common,
             "status": "error",
-            "error": f"DNS status {dns_status or 'unknown'}",
+            "error": (
+                f"DNS status {dns_status or 'unknown'} via {resolver_name}; "
+                "the resolver could not complete the DNSBL query"
+            ),
         }
     if not responses:
         if zone.nodata_is_clean:
@@ -609,15 +655,22 @@ def query_zone(target: str, target_type: str, zone: Zone, config: RuntimeConfig)
         }
 
     parsed_responses = [ipaddress.IPv4Address(value) for value in responses]
-    if any(
-        response in zone.error_addresses
-        or any(response in network for network in zone.error_networks)
+    error_responses = [
+        response
         for response in parsed_responses
-    ):
+        if response in zone.error_addresses
+        or any(response in network for network in zone.error_networks)
+    ]
+    if error_responses:
+        messages = dict(zone.error_messages)
+        detail = next(
+            (messages[response] for response in error_responses if response in messages),
+            f"DNSBL returned an access or query error ({error_responses[0]})",
+        )
         return {
             **common,
             "status": "error",
-            "error": "DNSBL returned an access or query error",
+            "error": detail,
         }
 
     if any(

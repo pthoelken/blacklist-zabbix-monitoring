@@ -43,6 +43,12 @@ Primary provider documentation: [Spamhaus DNSBL usage](https://www.spamhaus.org/
 [DroneBL](https://dronebl.org/docs/howtouse), and
 [SPFBL](https://spfbl.net/en/rspamd/).
 
+Resolver note: Spamhaus error responses in `127.255.255.0/24` are configuration
+or access failures, never listings. A provider can define its own `resolver` in
+the local JSON configuration when only that zone fails through the global
+resolver. This is appropriate for a Fabel `SERVFAIL` workaround, but public
+resolvers must not be used to bypass Spamhaus access requirements.
+
 ## Integrated but disabled
 
 These definitions can be enabled in the local JSON configuration after their

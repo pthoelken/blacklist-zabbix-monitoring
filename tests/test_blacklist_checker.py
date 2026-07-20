@@ -93,9 +93,54 @@ class QueryZoneTests(unittest.TestCase):
     @patch.object(checker.subprocess, "run")
     def test_spamhaus_error_range_is_not_a_listing(self, run_mock):
         run_mock.return_value = dig_result("NOERROR", ["127.255.255.254"])
+        spamhaus = checker.Zone(
+            name="Spamhaus ZEN",
+            zone="zen.spamhaus.org",
+            target_types=("ipv4",),
+            listed_networks=(ipaddress.ip_network("127.0.0.0/24"),),
+            error_networks=(ipaddress.ip_network("127.255.255.0/24"),),
+            error_addresses=(),
+            lookup_url="",
+            error_messages=((
+                ipaddress.ip_address("127.255.255.254"),
+                "Spamhaus rejected query via public/open resolver (127.255.255.254)",
+            ),),
+        )
+        result = checker.query_zone(
+            "192.0.2.42", "ipv4", spamhaus, runtime_config(spamhaus)
+        )
+        self.assertEqual(result["status"], "error")
+        self.assertIn("public/open resolver", result["error"])
+
+    @patch.object(checker.subprocess, "run")
+    def test_zone_resolver_overrides_global_resolver(self, run_mock):
+        run_mock.return_value = dig_result("NXDOMAIN")
+        override_zone = checker.Zone(
+            name="Resolver override",
+            zone="dnsbl.example",
+            target_types=("ipv4",),
+            listed_networks=(ipaddress.ip_network("127.0.0.2/32"),),
+            error_networks=(),
+            error_addresses=(),
+            lookup_url="",
+            resolver="1.1.1.1",
+        )
+        config = checker.RuntimeConfig(
+            resolver="9.9.9.9",
+            timeout_seconds=3,
+            tries=1,
+            zones=(override_zone,),
+            targets=(),
+        )
+        checker.query_zone("192.0.2.42", "ipv4", override_zone, config)
+        self.assertIn("@1.1.1.1", run_mock.call_args.args[0])
+
+    @patch.object(checker.subprocess, "run")
+    def test_servfail_names_selected_resolver(self, run_mock):
+        run_mock.return_value = dig_result("SERVFAIL")
         result = checker.query_zone("192.0.2.42", "ipv4", self.zone, self.config)
         self.assertEqual(result["status"], "error")
-        self.assertIn("access", result["error"])
+        self.assertIn("system resolver", result["error"])
 
     @patch.object(checker.subprocess, "run")
     def test_unexpected_answer_is_error(self, run_mock):
