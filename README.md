@@ -15,6 +15,7 @@ no third-party Python packages.
 - Automatic Zabbix low-level discovery of configured targets
 - Separate items and triggers for every discovered target
 - Parallel DNSBL queries with configurable timeout and resolver
+- Automatic disabling of Spamhaus legacy zones when public DNS access is rejected
 - Correct distinction between a clean result, a listing, and a failed check
 - IDNA normalization for internationalized domain names
 - No API keys or secrets stored in the repository
@@ -112,11 +113,13 @@ The installer:
 3. Downloads the checker, default configuration, UserParameter, and template
    from `pthoelken/blacklist-zabbix-monitoring`.
 4. Prompts for all IP addresses and domains to monitor.
-5. Merges new provider definitions while preserving existing resolver, local
+5. Tests Spamhaus access and disables ZEN and DBL with a warning if the configured
+   resolver is rejected. It does not alter `/etc/resolv.conf` or install a DNS service.
+6. Merges new provider definitions while preserving existing resolver, local
    provider overrides, credentials, and custom zones during reinstalls.
-6. Creates timestamped backups before replacing existing project files.
-7. Ensures the Zabbix Agent timeout is at least 10 seconds.
-8. Restarts the agent and verifies target discovery as the `zabbix` user.
+7. Creates timestamped backups before replacing existing project files.
+8. Ensures the Zabbix Agent timeout is at least 10 seconds.
+9. Restarts the agent and verifies target discovery as the `zabbix` user.
 
 Installed paths:
 
@@ -347,6 +350,20 @@ dig @1.1.1.1 2.0.0.127.spamsources.fabel.dk A +noall +comments +answer
 If only the system resolver fails, fix its DNSSEC/forwarding path or configure
 the zone-level override above. If every resolver fails, leave the warning active
 and check the provider status instead of treating the target as clean.
+
+### Automatic Spamhaus safety check
+
+The installer queries Spamhaus' official listed test point through the resolver
+path that the checker will use. If the response contains `127.255.255.254` or
+`127.255.255.255`, the generated local configuration disables `spamhaus-zen`
+and `spamhaus-dbl` and prints a prominent warning. The installer does not change
+`/etc/resolv.conf`, install a recursive resolver, or create a system service.
+
+The test is skipped when Spamhaus is already disabled or the existing local
+configuration replaces the legacy zones with DQS/custom zones. Existing global
+and zone-specific resolvers are tested directly. After configuring DQS or an
+allowed resolver, set `enabled` to `true` for both Spamhaus providers and run
+the installer again.
 
 ### Enable Barracuda BRBL
 

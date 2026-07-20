@@ -49,6 +49,12 @@ the local JSON configuration when only that zone fails through the global
 resolver. This is appropriate for a Fabel `SERVFAIL` workaround, but public
 resolvers must not be used to bypass Spamhaus access requirements.
 
+When a legacy Spamhaus query through its effective resolver returns
+`127.255.255.254` or `127.255.255.255`, the installer disables ZEN and DBL in
+the generated local configuration and prints a warning. It does not modify DNS
+settings or install a local resolver. DQS and explicitly configured custom
+resolvers take precedence over this safety check.
+
 ## Integrated but disabled
 
 These definitions can be enabled in the local JSON configuration after their

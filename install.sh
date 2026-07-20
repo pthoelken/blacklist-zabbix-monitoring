@@ -18,6 +18,7 @@ AGENT_CONFIG=""
 AGENT_INCLUDE_DIR=""
 AGENT_SERVICE=""
 PYTHON_BINARY=""
+DISABLE_SPAMHAUS=0
 
 log() {
     printf '[blacklist-zabbix-monitoring] %s\n' "$*"
@@ -135,6 +136,70 @@ stage_repository_files() {
     chmod 0755 "${TEMP_DIR}/checker.py"
 }
 
+spamhaus_resolver_for_test() {
+    [[ -f "${INSTALL_CONFIG_PATH}" ]] || return 0
+
+    "${PYTHON_BINARY}" - "${INSTALL_CONFIG_PATH}" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as source:
+    config = json.load(source)
+
+global_resolver = str(config.get("resolver", "")).strip()
+for zone in config.get("zones", []):
+    if zone.get("id") not in {"spamhaus-zen", "spamhaus-dbl"}:
+        continue
+    if not zone.get("enabled", True):
+        continue
+    if not str(zone.get("zone", "")).endswith(".spamhaus.org"):
+        continue
+    print(str(zone.get("resolver", "")).strip() or global_resolver)
+    raise SystemExit(0)
+
+raise SystemExit(1)
+PY
+}
+
+spamhaus_test_query() {
+    local resolver="${1:-}"
+    local -a command=(dig)
+
+    if [[ -n "${resolver}" ]]; then
+        command+=("@${resolver}")
+    fi
+    command+=(+short +time=4 +tries=1 2.0.0.127.zen.spamhaus.org A)
+    "${command[@]}" 2>/dev/null || true
+}
+
+detect_spamhaus_access() {
+    local response=""
+    local rejection_code=""
+    local resolver=""
+    local resolver_description="system resolver"
+
+    if ! resolver="$(spamhaus_resolver_for_test)"; then
+        log "Skipping the Spamhaus resolver test because its legacy zones are disabled or replaced by DQS/custom zones."
+        return
+    fi
+    if [[ -n "${resolver}" ]]; then
+        resolver_description="${resolver}"
+    fi
+
+    response="$(spamhaus_test_query "${resolver}")"
+    if [[ "${response}" == *"127.255.255.254"* ]]; then
+        rejection_code="127.255.255.254"
+    elif [[ "${response}" == *"127.255.255.255"* ]]; then
+        rejection_code="127.255.255.255"
+    else
+        return 0
+    fi
+
+    DISABLE_SPAMHAUS=1
+    warn "Spamhaus rejected resolver ${resolver_description} (${rejection_code}). Spamhaus ZEN and DBL will be disabled. No DNS settings, packages, or services will be changed. Configure Spamhaus DQS or an allowed custom resolver and re-enable both providers to restore Spamhaus monitoring."
+}
+
 add_target() {
     local candidate="$1"
     local normalized_line=""
@@ -216,7 +281,7 @@ render_configuration() {
     fi
 
     "${PYTHON_BINARY}" - "${default_config}" "${existing_config}" \
-        "${TARGETS_FILE}" "${rendered_config}" <<'PY'
+        "${TARGETS_FILE}" "${rendered_config}" "${DISABLE_SPAMHAUS}" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -225,6 +290,7 @@ default_path = Path(sys.argv[1])
 existing_path = Path(sys.argv[2]) if sys.argv[2] else None
 targets_path = Path(sys.argv[3])
 output_path = Path(sys.argv[4])
+disable_spamhaus = sys.argv[5] == "1"
 
 with default_path.open("r", encoding="utf-8") as source:
     config = json.load(source)
@@ -271,6 +337,14 @@ if existing_path is not None:
         if index not in matched_existing
     )
     config["zones"] = merged_zones
+
+if disable_spamhaus:
+    for zone in config.get("zones", []):
+        if zone.get("id") not in {"spamhaus-zen", "spamhaus-dbl"}:
+            continue
+        if not str(zone.get("zone", "")).endswith(".spamhaus.org"):
+            continue
+        zone["enabled"] = False
 
 targets = []
 for line in targets_path.read_text(encoding="utf-8").splitlines():
@@ -383,6 +457,9 @@ verify_and_restart() {
 
 print_summary() {
     printf '\nInstallation completed successfully.\n\n'
+    if [[ "${DISABLE_SPAMHAUS}" == "1" ]]; then
+        warn "Spamhaus ZEN and DBL are disabled because the configured resolver was rejected by Spamhaus."
+    fi
     printf 'Installed checker: %s\n' "${INSTALL_SCRIPT_PATH}"
     printf 'Installed configuration: %s\n' "${INSTALL_CONFIG_PATH}"
     printf 'Installed Zabbix template: %s\n' \
@@ -402,6 +479,7 @@ main() {
     detect_agent
     stage_repository_files
     collect_targets
+    detect_spamhaus_access
     render_configuration
     install_files
     verify_and_restart
