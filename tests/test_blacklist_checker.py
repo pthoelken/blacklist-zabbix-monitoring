@@ -278,9 +278,19 @@ class ConfigurationTests(unittest.TestCase):
             item["id"] for item in raw["zones"] if item.get("enabled", True)
         }
         default_ids = {item["id"] for item in checker.DEFAULT_CONFIG["zones"]}
+        fabel_zone = next(
+            item for item in raw["zones"] if item["id"] == "fabel-spamsources"
+        )
+        default_fabel_zone = next(
+            item
+            for item in checker.DEFAULT_CONFIG["zones"]
+            if item["id"] == "fabel-spamsources"
+        )
 
         self.assertEqual(len(zone_ids), len(set(zone_ids)))
         self.assertEqual(enabled_ids, default_ids)
+        self.assertEqual(fabel_zone.get("resolver"), "8.8.8.8")
+        self.assertEqual(default_fabel_zone.get("resolver"), "8.8.8.8")
         self.assertNotIn("dnsbl.sorbs.net", {item["zone"] for item in raw["zones"]})
         self.assertLessEqual(len(raw["zones"]), checker.MAX_ZONES)
 

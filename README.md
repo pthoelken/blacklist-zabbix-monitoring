@@ -312,17 +312,20 @@ the actual file.
 
 An individual provider can override the global resolver. This is useful when a
 local resolver returns `SERVFAIL` for one zone but must still be used for
-Spamhaus. For example, add this field only to the `fabel-spamsources` object:
+Spamhaus. The bundled configuration therefore contains this override only for
+the `fabel-spamsources` object:
 
 ```json
 {
   "id": "fabel-spamsources",
-  "resolver": "1.1.1.1"
+  "resolver": "8.8.8.8"
 }
 ```
 
 The remaining fields of that provider object must stay in place. A zone-level
-resolver always takes precedence over the top-level `resolver`.
+resolver always takes precedence over the top-level `resolver`. Re-running the
+installer adds this default to older configurations unless the local Fabel
+object already defines its own `resolver` value.
 
 ### Troubleshoot Spamhaus and SERVFAIL responses
 
@@ -344,12 +347,12 @@ system resolver with another resolver:
 
 ```bash
 dig 2.0.0.127.spamsources.fabel.dk A +noall +comments +answer
-dig @1.1.1.1 2.0.0.127.spamsources.fabel.dk A +noall +comments +answer
+dig @8.8.8.8 2.0.0.127.spamsources.fabel.dk A +noall +comments +answer
 ```
 
-If only the system resolver fails, fix its DNSSEC/forwarding path or configure
-the zone-level override above. If every resolver fails, leave the warning active
-and check the provider status instead of treating the target as clean.
+If only the system resolver fails, re-run the installer to apply the bundled
+Fabel-specific resolver override. If every resolver fails, leave the warning
+active and check the provider status instead of treating the target as clean.
 
 ### Automatic Spamhaus safety check
 

@@ -22,7 +22,7 @@ combined replacements, and retired or unverifiable zones.
 | `calivent` | `dnsbl.calivent.com.pe` | IPv4 | Current public Calivent DNSBL Peru. |
 | `mailspike-bl` | `bl.mailspike.net` | IPv4 | Combines Mailspike's zero-hour and bad-reputation levels. |
 | `psbl` | `psbl.surriel.com` | IPv4 | Passive Spam Block List. |
-| `fabel-spamsources` | `spamsources.fabel.dk` | IPv4 | Fabel spam-source list. |
+| `fabel-spamsources` | `spamsources.fabel.dk` | IPv4 | Fabel spam-source list; queried through its bundled `8.8.8.8` resolver override. |
 | `dronebl` | `dnsbl.dronebl.org` | IPv4 | Drone and compromised-host list. |
 | `spfbl` | `dnsbl.spfbl.net` | IPv4, IPv6, domain | SPFBL address and sender-domain results. |
 | `anonmails` | `spam.dnsbl.anonmails.de` | IPv4 | Anonmails spam-source list. |

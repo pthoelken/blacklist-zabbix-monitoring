@@ -189,6 +189,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
             "target_types": ["ipv4"],
             "listed_cidrs": ["127.0.0.2/32"],
             "error_cidrs": [],
+            "resolver": "8.8.8.8",
             "lookup_url": "https://www.spamsources.fabel.dk/?query={target}",
             "enabled": True,
         },
