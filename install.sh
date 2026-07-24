@@ -202,6 +202,7 @@ detect_spamhaus_access() {
 
 add_target() {
     local candidate="$1"
+    local quiet="${2:-0}"
     local normalized_line=""
     local normalized_target=""
     local target_type=""
@@ -219,47 +220,163 @@ add_target() {
     fi
 
     printf '%s\t%s\n' "${normalized_target}" "${target_type}" >> "${TARGETS_FILE}"
-    log "Added ${target_type}: ${normalized_target}"
+    if [[ "${quiet}" != "1" ]]; then
+        log "Added ${target_type}: ${normalized_target}"
+    fi
 }
 
-collect_targets_from_environment() {
-    local raw_targets="${BLACKLIST_TARGETS}"
+add_targets_from_csv() {
+    local raw_targets="$1"
+    local snapshot="${TEMP_DIR}/targets-before-csv.tsv"
     local candidate=""
+    local found_candidate=0
+    local invalid_candidate=0
+    local normalized_target=""
+    local target_type=""
     local -a candidates=()
 
+    cp -p "${TARGETS_FILE}" "${snapshot}"
     IFS=',' read -r -a candidates <<< "${raw_targets}"
     for candidate in "${candidates[@]}"; do
         [[ -n "${candidate//[[:space:]]/}" ]] || continue
-        add_target "${candidate}" || die "BLACKLIST_TARGETS contains an invalid target."
+        found_candidate=1
+        if ! add_target "${candidate}" 1; then
+            invalid_candidate=1
+        fi
+    done
+
+    if [[ "${found_candidate}" != "1" ]]; then
+        cp -p "${snapshot}" "${TARGETS_FILE}"
+        return 2
+    fi
+    if [[ "${invalid_candidate}" != "0" ]]; then
+        cp -p "${snapshot}" "${TARGETS_FILE}"
+        return 1
+    fi
+
+    while IFS=$'\t' read -r normalized_target target_type; do
+        if ! grep -Fqx -- "${normalized_target}"$'\t'"${target_type}" "${snapshot}"; then
+            log "Added ${target_type}: ${normalized_target}"
+        fi
+    done < "${TARGETS_FILE}"
+    return 0
+}
+
+load_existing_targets() {
+    local extracted_targets="${TEMP_DIR}/existing-targets.txt"
+    local candidate=""
+
+    [[ -f "${INSTALL_CONFIG_PATH}" ]] || return 0
+
+    if ! "${PYTHON_BINARY}" - "${INSTALL_CONFIG_PATH}" > "${extracted_targets}" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as source:
+    config = json.load(source)
+
+targets = config.get("targets", [])
+if not isinstance(targets, list):
+    raise ValueError("Existing configuration field 'targets' must be a list")
+
+for index, item in enumerate(targets):
+    if not isinstance(item, dict) or not isinstance(item.get("target"), str):
+        raise ValueError(f"Existing target at index {index} is invalid")
+    print(item["target"])
+PY
+    then
+        die "Could not read existing targets from ${INSTALL_CONFIG_PATH}."
+    fi
+
+    while IFS= read -r candidate; do
+        [[ -n "${candidate}" ]] || continue
+        add_target "${candidate}" 1 || die \
+            "Existing configuration contains an invalid target: ${candidate}"
+    done < "${extracted_targets}"
+}
+
+display_existing_targets() {
+    local target=""
+    local target_type=""
+    local type_label=""
+
+    printf '\nExisting monitored targets:\n' > /dev/tty
+    while IFS=$'\t' read -r target target_type; do
+        if [[ "${target_type}" == "ip" ]]; then
+            type_label="IP address"
+        else
+            type_label="domain"
+        fi
+        printf '  - %s (%s)\n' "${target}" "${type_label}" > /dev/tty
+    done < "${TARGETS_FILE}"
+    printf '\n' > /dev/tty
+}
+
+prompt_for_csv_targets() {
+    local prompt="$1"
+    local raw_targets=""
+
+    while true; do
+        read -r -p "${prompt}" raw_targets < /dev/tty || die \
+            "Could not read from /dev/tty."
+
+        if [[ -z "${raw_targets//[[:space:],]/}" ]]; then
+            warn "Enter at least one IP address or domain."
+            continue
+        fi
+        if add_targets_from_csv "${raw_targets}"; then
+            return
+        fi
+        warn "At least one entry was invalid. Correct the comma-separated list and try again."
     done
 }
 
+collect_targets_from_environment() {
+    add_targets_from_csv "${BLACKLIST_TARGETS}" || die \
+        "BLACKLIST_TARGETS must contain valid comma-separated IP addresses or domains."
+}
+
 collect_targets_interactively() {
-    local candidate=""
-    local target_count=0
+    local answer=""
 
     [[ -r /dev/tty && -w /dev/tty ]] || die \
         "No interactive terminal is available. Set BLACKLIST_TARGETS to a comma-separated list."
 
-    printf '\nConfigure the public mail-server IP addresses and sender domains to monitor.\n' > /dev/tty
-    printf 'Enter one target per prompt. Press Enter on an empty prompt when finished.\n\n' > /dev/tty
+    if [[ ! -s "${TARGETS_FILE}" ]]; then
+        printf '\nConfigure the public mail-server IP addresses and sender domains to monitor.\n' > /dev/tty
+        printf 'Separate multiple entries with commas. Spaces around commas are ignored.\n\n' > /dev/tty
+        prompt_for_csv_targets 'IP addresses or domains: '
+        return
+    fi
 
+    display_existing_targets
     while true; do
-        read -r -p 'IP address or domain: ' candidate < /dev/tty || die "Could not read from /dev/tty."
-        if [[ -z "${candidate//[[:space:]]/}" ]]; then
-            target_count="$(wc -l < "${TARGETS_FILE}")"
-            target_count="${target_count//[[:space:]]/}"
-            if [[ "${target_count}" -gt 0 ]]; then
-                break
-            fi
-            warn "At least one IP address or domain is required."
-            continue
-        fi
-        add_target "${candidate}" || true
+        read -r -p 'Add more IP addresses or domains? [y/N]: ' answer < /dev/tty || die \
+            "Could not read from /dev/tty."
+        case "${answer,,}" in
+            "")
+                log "Keeping the existing monitored targets."
+                return
+                ;;
+            y|yes|j|ja)
+                prompt_for_csv_targets 'Additional IP addresses or domains (comma-separated): '
+                return
+                ;;
+            n|no|nein)
+                log "Keeping the existing monitored targets."
+                return
+                ;;
+            *)
+                warn "Answer yes or no."
+                ;;
+        esac
     done
 }
 
 collect_targets() {
+    load_existing_targets
+
     if [[ -n "${BLACKLIST_TARGETS:-}" ]]; then
         collect_targets_from_environment
     else

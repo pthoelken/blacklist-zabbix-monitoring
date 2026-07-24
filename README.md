@@ -69,18 +69,29 @@ wget -qO- https://raw.githubusercontent.com/pthoelken/blacklist-zabbix-monitorin
 The installer reads its prompts directly from `/dev/tty`, so interactive input
 continues to work even though the script itself is piped to Bash.
 
-You will be prompted repeatedly:
+On a new installation, all targets are entered in one comma-separated field:
 
 ```text
-IP address or domain: 203.0.113.10
-IP address or domain: 2001:db8::10
-IP address or domain: example.org
-IP address or domain:
+IP addresses or domains: 203.0.113.10, 2001:db8::10, example.org
 ```
 
-Press Enter on an empty prompt after the final target. The installer validates,
-normalizes, and deduplicates every entry before changing the Zabbix Agent
-configuration.
+Spaces around commas are ignored. The installer validates, normalizes, and
+deduplicates every entry before changing the Zabbix Agent configuration.
+
+During an update, the installer displays all currently monitored targets and
+asks whether more targets should be added:
+
+```text
+Existing monitored targets:
+  - 203.0.113.10 (IP address)
+  - example.org (domain)
+
+Add more IP addresses or domains? [y/N]:
+```
+
+Press Enter or answer `no` to continue the update without changing the target
+list. Answer `yes` to open one comma-separated input field for additional
+targets.
 
 ### Review before execution
 
@@ -97,7 +108,8 @@ sudo bash install.sh
 ### Non-interactive installation
 
 Automation can provide a comma-separated target list through
-`BLACKLIST_TARGETS`:
+`BLACKLIST_TARGETS`. On updates, these entries are added to the existing target
+list:
 
 ```bash
 wget -qO- https://raw.githubusercontent.com/pthoelken/blacklist-zabbix-monitoring/main/install.sh \
@@ -112,7 +124,8 @@ The installer:
 2. Installs Python 3 and `dig` when required.
 3. Downloads the checker, default configuration, UserParameter, and template
    from `pthoelken/blacklist-zabbix-monitoring`.
-4. Prompts for all IP addresses and domains to monitor.
+4. Preserves and displays existing targets during updates, then optionally
+   accepts additional comma-separated IP addresses and domains.
 5. Tests Spamhaus access and disables ZEN and DBL with a warning if the configured
    resolver is rejected. It does not alter `/etc/resolv.conf` or install a DNS service.
 6. Merges new provider definitions while preserving existing resolver, local
@@ -181,9 +194,13 @@ incident.
 
 ## Managing monitored targets
 
-The easiest way to add, remove, or replace targets is to run the installer
-again. Existing resolver and DNSBL-zone customization is preserved, while the
-interactive target list is replaced.
+The easiest way to add targets is to run the installer again. Existing targets,
+resolver settings, and DNSBL-zone customization are preserved. The installer
+shows the current targets and asks whether additional comma-separated entries
+should be added.
+
+To remove or replace targets, edit `/etc/zabbix/blacklist-checker.json`
+manually and validate the discovery output as shown below.
 
 Targets are stored in JSON:
 
