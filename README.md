@@ -277,6 +277,14 @@ A complete clean result contains:
 `status=partial` or `status=error` is not proof that a target is clean. Inspect
 the `errors` field first.
 
+If `dig` reports a connection failure (exit code 9) or `SERVFAIL`, the checker
+retries once over TCP using the same resolver selection. Both attempts share
+the existing per-zone time budget (`timeout_seconds * tries + 2` seconds).
+Access rejections, rate limits, and unexpected DNSBL response codes remain
+errors. When `dig` switches between system resolvers, only its final DNS reply
+is evaluated. Connection errors include the resolver selection and the `dig`
+error text, including errors printed on standard output.
+
 ## DNS resolver and provider terms
 
 An empty `resolver` value uses the resolver configured in `/etc/resolv.conf`.
@@ -345,6 +353,20 @@ installer adds this default to older configurations unless the local Fabel
 object already defines its own `resolver` value.
 
 ### Troubleshoot Spamhaus and SERVFAIL responses
+
+The Zabbix query-error event shows a count. Read the target's **Error details**
+item (`blacklist.errors`) to identify the failing provider and its error.
+To repeat the check on the agent host with its actual configuration:
+
+```bash
+sudo -u zabbix /usr/local/libexec/zabbix_blacklist_checker.py \
+  --target 192.0.2.42 --type ip \
+  --config /etc/zabbix/blacklist-checker.json --pretty
+```
+
+Using Cloudflare as a domain's authoritative DNS provider does not mean that
+the agent uses Cloudflare's public recursive resolver. The Spamhaus restriction
+concerns the resolver used for the DNSBL query.
 
 Test the exact resolver path used by the agent:
 

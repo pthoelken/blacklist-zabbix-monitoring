@@ -578,37 +578,55 @@ def query_zone(target: str, target_type: str, zone: Zone, config: RuntimeConfig)
     query_name = build_query_name(target, target_type, zone.zone)
     resolver_name = zone.resolver or config.resolver or "system resolver"
     started = time.monotonic()
-    try:
-        completed = subprocess.run(
-            _dig_command(query_name, config, zone),
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=(config.timeout_seconds * config.tries) + 2,
-        )
-    except subprocess.TimeoutExpired:
-        return {
-            "name": zone.name,
-            "zone": zone.zone,
-            "status": "error",
-            "responses": [],
-            "error": f"DNS query via {resolver_name} timed out",
-            "duration_ms": round((time.monotonic() - started) * 1000),
-        }
-    except OSError as exc:
-        return {
-            "name": zone.name,
-            "zone": zone.zone,
-            "status": "error",
-            "responses": [],
-            "error": f"dig could not be started: {exc}",
-            "duration_ms": round((time.monotonic() - started) * 1000),
-        }
+    deadline = started + (config.timeout_seconds * config.tries) + 2
+    command = _dig_command(query_name, config, zone)
+    for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if attempt and remaining <= 0:
+            break
+        try:
+            completed = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=max(remaining, 0),
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "name": zone.name,
+                "zone": zone.zone,
+                "status": "error",
+                "responses": [],
+                "error": f"DNS query via {resolver_name} timed out",
+                "duration_ms": round((time.monotonic() - started) * 1000),
+            }
+        except OSError as exc:
+            return {
+                "name": zone.name,
+                "zone": zone.zone,
+                "status": "error",
+                "responses": [],
+                "error": f"dig could not be started: {exc}",
+                "duration_ms": round((time.monotonic() - started) * 1000),
+            }
+
+        # dig can print multiple replies when it switches system resolvers.
+        output = completed.stdout
+        status_matches = list(DNS_STATUS_RE.finditer(output))
+        status_match = status_matches[-1] if status_matches else None
+        dns_status = status_match.group(1) if status_match else ""
+        if status_match:
+            output = output[status_match.end():]
+        if attempt or not (
+            completed.returncode == 9
+            or (completed.returncode == 0 and dns_status == "SERVFAIL")
+        ):
+            break
+        # Retry transient failures over TCP without extending the agent's budget.
+        command = [*command, "+tcp"]
 
     duration_ms = round((time.monotonic() - started) * 1000)
-    output = completed.stdout
-    status_match = DNS_STATUS_RE.search(output)
-    dns_status = status_match.group(1) if status_match else ""
 
     responses: List[str] = []
     for line in output.splitlines():
@@ -629,11 +647,12 @@ def query_zone(target: str, target_type: str, zone: Zone, config: RuntimeConfig)
     }
 
     if completed.returncode != 0:
-        error_text = completed.stderr.strip().splitlines()
+        error_text = (completed.stderr.strip() or completed.stdout.strip()).splitlines()
+        detail = error_text[-1][:240] if error_text else "dig returned an error"
         return {
             **common,
             "status": "error",
-            "error": error_text[-1][:240] if error_text else "dig returned an error",
+            "error": f"DNS query via {resolver_name} failed: {detail}",
         }
     if dns_status == "NXDOMAIN":
         return {**common, "status": "clean", "error": ""}

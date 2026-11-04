@@ -3,6 +3,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -141,6 +142,112 @@ class QueryZoneTests(unittest.TestCase):
         result = checker.query_zone("192.0.2.42", "ipv4", self.zone, self.config)
         self.assertEqual(result["status"], "error")
         self.assertIn("system resolver", result["error"])
+
+    @patch.object(checker.subprocess, "run")
+    def test_uses_final_response_after_resolver_failover(self, run_mock):
+        run_mock.return_value = subprocess.CompletedProcess(
+            [], 0,
+            stdout=dig_result("SERVFAIL").stdout + dig_result("NXDOMAIN").stdout,
+            stderr="",
+        )
+        result = checker.query_zone("192.0.2.42", "ipv4", self.zone, self.config)
+        self.assertEqual(result["status"], "clean")
+        run_mock.assert_called_once()
+
+    @patch.object(checker.subprocess, "run")
+    def test_ignores_records_from_previous_dns_response(self, run_mock):
+        run_mock.return_value = subprocess.CompletedProcess(
+            [], 0,
+            stdout=(
+                dig_result("SERVFAIL", ["127.0.0.2"]).stdout
+                + dig_result("NOERROR", ["203.0.113.8"]).stdout
+            ),
+            stderr="",
+        )
+        result = checker.query_zone("192.0.2.42", "ipv4", self.zone, self.config)
+        self.assertEqual(result["responses"], ["203.0.113.8"])
+        self.assertEqual(result["status"], "error")
+
+    @patch.object(checker.subprocess, "run")
+    def test_transient_dns_failure_recovers_over_tcp(self, run_mock):
+        for failure in (
+            dig_result("SERVFAIL"),
+            subprocess.CompletedProcess(
+                [], 9, stdout=";; no servers could be reached\n", stderr=""
+            ),
+        ):
+            with self.subTest(failure=failure):
+                run_mock.reset_mock()
+                run_mock.side_effect = [failure, dig_result("NOERROR", ["127.0.0.2"])]
+                config = replace(self.config, resolver="1.1.1.1")
+                result = checker.query_zone("192.0.2.42", "ipv4", self.zone, config)
+                self.assertEqual(result["status"], "listed")
+                self.assertEqual(run_mock.call_count, 2)
+                first, second = run_mock.call_args_list
+                self.assertNotIn("+tcp", first.args[0])
+                self.assertIn("+tcp", second.args[0])
+                self.assertIn("@1.1.1.1", second.args[0])
+
+    @patch.object(checker.time, "monotonic")
+    @patch.object(checker.subprocess, "run")
+    def test_tcp_retry_shares_original_time_budget(self, run_mock, monotonic_mock):
+        monotonic_mock.side_effect = [0, 0, 3, 4]
+        run_mock.side_effect = [dig_result("SERVFAIL"), dig_result("NXDOMAIN")]
+        result = checker.query_zone("192.0.2.42", "ipv4", self.zone, self.config)
+        self.assertEqual(result["status"], "clean")
+        self.assertEqual(run_mock.call_args_list[0].kwargs["timeout"], 5)
+        self.assertEqual(run_mock.call_args_list[1].kwargs["timeout"], 2)
+        self.assertEqual(result["duration_ms"], 4000)
+
+    @patch.object(checker.time, "monotonic")
+    @patch.object(checker.subprocess, "run")
+    def test_tcp_retry_timeout_remains_an_error(self, run_mock, monotonic_mock):
+        monotonic_mock.side_effect = [0, 0, 3, 5]
+        run_mock.side_effect = [
+            dig_result("SERVFAIL"), subprocess.TimeoutExpired("dig", 2)
+        ]
+        result = checker.query_zone("192.0.2.42", "ipv4", self.zone, self.config)
+        self.assertEqual(result["status"], "error")
+        self.assertIn("timed out", result["error"])
+        self.assertEqual(result["responses"], [])
+        self.assertEqual(result["duration_ms"], 5000)
+        self.assertEqual(run_mock.call_count, 2)
+
+    @patch.object(checker.time, "monotonic")
+    @patch.object(checker.subprocess, "run")
+    def test_does_not_retry_after_time_budget_is_exhausted(self, run_mock, monotonic_mock):
+        monotonic_mock.side_effect = [0, 0, 5, 5]
+        run_mock.return_value = dig_result("SERVFAIL")
+        result = checker.query_zone("192.0.2.42", "ipv4", self.zone, self.config)
+        self.assertEqual(result["status"], "error")
+        run_mock.assert_called_once()
+
+    @patch.object(checker.subprocess, "run")
+    def test_reports_stdout_connection_error_and_resolver(self, run_mock):
+        run_mock.return_value = subprocess.CompletedProcess(
+            [], 9, stdout=";; communications error\n;; no servers could be reached\n",
+            stderr="",
+        )
+        config = replace(self.config, resolver="1.1.1.1")
+        result = checker.query_zone("192.0.2.42", "ipv4", self.zone, config)
+        self.assertEqual(result["status"], "error")
+        self.assertIn("no servers could be reached", result["error"])
+        self.assertIn("1.1.1.1", result["error"])
+        self.assertEqual(run_mock.call_count, 2)
+
+    @patch.object(checker.subprocess, "run")
+    def test_does_not_retry_policy_errors(self, run_mock):
+        for failure in (
+            dig_result("REFUSED"),
+            dig_result("NOERROR", ["127.255.255.254"]),
+            dig_result("NOERROR", ["203.0.113.8"]),
+        ):
+            with self.subTest(failure=failure):
+                run_mock.reset_mock()
+                run_mock.return_value = failure
+                result = checker.query_zone("192.0.2.42", "ipv4", self.zone, self.config)
+                self.assertEqual(result["status"], "error")
+                run_mock.assert_called_once()
 
     @patch.object(checker.subprocess, "run")
     def test_unexpected_answer_is_error(self, run_mock):

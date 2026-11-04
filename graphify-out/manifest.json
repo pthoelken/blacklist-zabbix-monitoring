@@ -1,0 +1,44 @@
+{
+  "config/blacklist-checker.json": {
+    "mtime": 1784563629.6686592,
+    "seen": 1793799337.342902,
+    "ast_hash": "99201c119ce140492d33da98bbc6903f",
+    "semantic_hash": ""
+  },
+  "install.sh": {
+    "mtime": 1784916961.118622,
+    "seen": 1793799337.342904,
+    "ast_hash": "b5c6ac864109b908ad6e745e144570b8",
+    "semantic_hash": ""
+  },
+  "scripts/zabbix_blacklist_checker.py": {
+    "mtime": 1793799464.5257795,
+    "seen": 1793799583.686653,
+    "ast_hash": "2ff342f42045a3b61f62c2b71923cf28",
+    "semantic_hash": ""
+  },
+  "templates/zabbix_template_mail_reputation_dnsbl.yaml": {
+    "mtime": 1784558889.8916402,
+    "seen": 1793799337.342906,
+    "ast_hash": "3139c5d5e893b5c795a5684e4586a27a",
+    "semantic_hash": ""
+  },
+  "tests/test_blacklist_checker.py": {
+    "mtime": 1793799553.2894568,
+    "seen": 1793799583.686655,
+    "ast_hash": "7df930cd43bfa6be03c584e2b727f272",
+    "semantic_hash": ""
+  },
+  "README.md": {
+    "mtime": 1793799512.1623888,
+    "seen": 1793799583.686655,
+    "ast_hash": "95f2dce1307676e9f816005452968578",
+    "semantic_hash": ""
+  },
+  "docs/PROVIDERS.md": {
+    "mtime": 1784563630.0735068,
+    "seen": 1793799337.342908,
+    "ast_hash": "2099dbe1d8dba5b450d4ed00f587510d",
+    "semantic_hash": ""
+  }
+}
